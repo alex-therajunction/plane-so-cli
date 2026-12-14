@@ -6,6 +6,9 @@ Zero dependencies, Python 3.8+ stdlib only.
 Environment variables required:
   PLANE_API_KEY   - Your Plane personal access token
   PLANE_WORKSPACE - Your workspace slug
+
+Environment variables optional:
+  PLANE_BASE_URL  - Plane API base URL (default: https://api.plane.so)
 """
 
 import os
@@ -21,7 +24,8 @@ from urllib.parse import urlencode
 # Configuration
 API_KEY = os.environ.get("PLANE_API_KEY")
 WORKSPACE = os.environ.get("PLANE_WORKSPACE")
-BASE_URL = "https://api.plane.so"
+DEFAULT_BASE_URL = "https://api.plane.so"
+BASE_URL = (os.environ.get("PLANE_BASE_URL") or DEFAULT_BASE_URL).strip().rstrip("/")
 
 # Colors
 _COLOR_ENABLED = sys.stdout.isatty() and os.environ.get("NO_COLOR") is None

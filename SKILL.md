@@ -25,6 +25,7 @@ Create `/workspace/.env` with:
 ```bash
 export PLANE_API_KEY="your-api-key"
 export PLANE_WORKSPACE="your-workspace-slug"
+export PLANE_BASE_URL="https://plane.example.com"  # Optional, for self-hosted Plane
 ```
 
 Get your API key: **Plane → Profile Settings → Personal Access Tokens**

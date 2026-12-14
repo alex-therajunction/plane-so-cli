@@ -7,7 +7,7 @@ Claude Code skill to manage [Plane.so](https://plane.so) projects and work items
 ## Install
 
 ```bash
-claude skill install luiseduardoaugusto/plane-so-cli
+claude skill install alex-therajunction/plane-so-cli
 ```
 
 ## Setup
@@ -17,6 +17,12 @@ Set these environment variables:
 ```bash
 export PLANE_API_KEY="your-api-key"
 export PLANE_WORKSPACE="your-workspace-slug"
+```
+
+For self-hosted Plane deployments, also set the base URL of your instance:
+
+```bash
+export PLANE_BASE_URL="https://plane.example.com"
 ```
 
 Get your API key from **Plane > Profile Settings > Personal Access Tokens**.
