@@ -15,17 +15,21 @@ import os
 import sys
 import json
 import argparse
+import mimetypes
+import uuid
+from email.message import Message
 from html import escape as html_escape
 from typing import Optional, List, Dict, Any
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urljoin
 
 # Configuration
 API_KEY = os.environ.get("PLANE_API_KEY")
 WORKSPACE = os.environ.get("PLANE_WORKSPACE")
 DEFAULT_BASE_URL = "https://api.plane.so"
 BASE_URL = (os.environ.get("PLANE_BASE_URL") or DEFAULT_BASE_URL).strip().rstrip("/")
+TRANSFER_TIMEOUT = 120
 
 # Colors
 _COLOR_ENABLED = sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
@@ -54,6 +58,14 @@ def _validate_id(value: str, name: str = "ID") -> str:
         sys.exit(1)
     return value
 
+def _format_http_error(err: HTTPError) -> str:
+    error_body = err.read().decode(errors="replace") if err.fp else str(err)
+    try:
+        parsed = json.loads(error_body)
+        return json.dumps(parsed, indent=2)
+    except (TypeError, ValueError):
+        return error_body
+
 def api(method: str, endpoint: str, data: Optional[Dict[str, Any]] = None) -> Optional[Any]:
     """Make authenticated request to Plane API."""
     _check_env()
@@ -73,13 +85,7 @@ def api(method: str, endpoint: str, data: Optional[Dict[str, Any]] = None) -> Op
                 return None
             return json.loads(resp.read().decode())
     except HTTPError as e:
-        error_body = e.read().decode() if e.fp else str(e)
-        try:
-            err = json.loads(error_body)
-            error_body = json.dumps(err, indent=2)
-        except:
-            pass
-        print(red(f"API Error {e.code}: {error_body}"), file=sys.stderr)
+        print(red(f"API Error {e.code}: {_format_http_error(e)}"), file=sys.stderr)
         sys.exit(1)
     except URLError as e:
         print(red(f"Connection error: {e.reason}"), file=sys.stderr)
@@ -185,6 +191,179 @@ def format_output(data, fmt: str = "table"):
             if k.startswith("_"):
                 continue
             print(f"  {bold(k.ljust(max_key))}  {_resolve(v)}")
+
+class _NoRedirectHandler(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+def _open_download(endpoint: str):
+    """Open an attachment download without forwarding the API key across redirects."""
+    _check_env()
+    url = f"{BASE_URL}/api/v1{endpoint}"
+
+    if not url.startswith(("http://", "https://")):
+        print(red(f"Invalid URL: {url}"), file=sys.stderr)
+        sys.exit(1)
+
+    headers = {"X-API-Key": API_KEY, "User-Agent": "plane-so-cli/1.0"}
+    req = Request(url, headers=headers, method="GET")
+    opener = build_opener(_NoRedirectHandler())
+
+    try:
+        return opener.open(req, timeout=30)
+    except HTTPError as e:
+        if e.code not in (301, 302, 303, 307, 308):
+            print(red(f"API Error {e.code}: {_format_http_error(e)}"), file=sys.stderr)
+            sys.exit(1)
+        location = e.headers.get("Location")
+        e.close()
+        if not location:
+            print(red("Download error: redirect missing Location header"), file=sys.stderr)
+            sys.exit(1)
+        download_url = urljoin(url, location)
+        if not download_url.startswith(("http://", "https://")):
+            print(red(f"Invalid download URL: {download_url}"), file=sys.stderr)
+            sys.exit(1)
+        download_req = Request(download_url, headers={"User-Agent": "plane-so-cli/1.0"}, method="GET")
+        try:
+            return urlopen(download_req, timeout=TRANSFER_TIMEOUT)
+        except HTTPError as err:
+            print(red(f"Download Error {err.code}: {_format_http_error(err)}"), file=sys.stderr)
+            sys.exit(1)
+        except URLError as err:
+            print(red(f"Connection error: {err.reason}"), file=sys.stderr)
+            sys.exit(1)
+        except TimeoutError:
+            print(red("Download timed out"), file=sys.stderr)
+            sys.exit(1)
+    except URLError as e:
+        print(red(f"Connection error: {e.reason}"), file=sys.stderr)
+        sys.exit(1)
+    except TimeoutError:
+        print(red("Request timed out"), file=sys.stderr)
+        sys.exit(1)
+
+def _format_size(size) -> str:
+    try:
+        value = float(size)
+    except (TypeError, ValueError):
+        return "—"
+    if value < 0 or value != value:
+        return "—"
+    units = ["B", "KB", "MB", "GB", "TB"]
+    unit_index = 0
+    while value >= 1024 and unit_index < len(units) - 1:
+        value /= 1024
+        unit_index += 1
+    if unit_index == 0:
+        return f"{int(value)} B"
+    return f"{value:.1f} {units[unit_index]}"
+
+def _attachment_attributes(item: Dict[str, Any]) -> Dict[str, Any]:
+    attributes = item.get("attributes")
+    return attributes if isinstance(attributes, dict) else {}
+
+def _print_attachments(items: List[Dict[str, Any]]):
+    rows = []
+    for item in items:
+        attributes = _attachment_attributes(item)
+        asset_path = str(item.get("asset") or "")
+        name = item.get("name") or attributes.get("name") or os.path.basename(asset_path) or "—"
+        size = item.get("size")
+        if size is None:
+            size = attributes.get("size")
+        attachment_type = item.get("type") or attributes.get("type") or item.get("content_type") or "—"
+        created_at = str(item.get("created_at") or "")[:19] or "—"
+        rows.append({
+            "id": item.get("id") or "—",
+            "name": name,
+            "size": _format_size(size),
+            "type": attachment_type,
+            "created_at": created_at,
+        })
+    _print_table(rows, [
+        ("id", "ID", 36),
+        ("name", "NAME", 40),
+        ("size", "SIZE", 10),
+        ("type", "TYPE", 28),
+        ("created_at", "CREATED", 19),
+    ])
+
+def _multipart_quote(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"').replace("\r", "").replace("\n", "")
+
+def _encode_multipart(
+    fields: Dict[str, Any],
+    file_field: str,
+    filename: str,
+    content_type: str,
+    content: bytes,
+):
+    boundary = f"----plane-so-cli-{uuid.uuid4().hex}"
+    chunks = []
+    for key, value in fields.items():
+        chunks.append(f"--{boundary}\r\n".encode())
+        chunks.append(
+            f'Content-Disposition: form-data; name="{_multipart_quote(str(key))}"\r\n\r\n'.encode()
+        )
+        chunks.append(("" if value is None else str(value)).encode("utf-8"))
+        chunks.append(b"\r\n")
+    chunks.append(f"--{boundary}\r\n".encode())
+    chunks.append(
+        f'Content-Disposition: form-data; name="{_multipart_quote(file_field)}"; filename="{_multipart_quote(filename)}"\r\n'.encode()
+    )
+    chunks.append(f"Content-Type: {content_type}\r\n\r\n".encode())
+    chunks.append(content)
+    chunks.append(b"\r\n")
+    chunks.append(f"--{boundary}--\r\n".encode())
+    return boundary, b"".join(chunks)
+
+def _upload_to_presigned_url(
+    upload_url: str,
+    fields: Dict[str, Any],
+    file_path: str,
+    filename: str,
+    content_type: str,
+):
+    if not upload_url.startswith(("http://", "https://")):
+        print(red(f"Invalid upload URL: {upload_url}"), file=sys.stderr)
+        sys.exit(1)
+    with open(file_path, "rb") as file_handle:
+        content = file_handle.read()
+    boundary, body = _encode_multipart(fields, "file", filename, content_type, content)
+    headers = {
+        "Content-Type": f"multipart/form-data; boundary={boundary}",
+        "Content-Length": str(len(body)),
+        "User-Agent": "plane-so-cli/1.0",
+    }
+    req = Request(upload_url, data=body, headers=headers, method="POST")
+    try:
+        with urlopen(req, timeout=TRANSFER_TIMEOUT) as resp:
+            if resp.status not in (200, 201, 204):
+                print(red(f"Upload Error {resp.status}"), file=sys.stderr)
+                sys.exit(1)
+    except HTTPError as e:
+        print(red(f"Upload Error {e.code}: {_format_http_error(e)}"), file=sys.stderr)
+        sys.exit(1)
+    except URLError as e:
+        print(red(f"Connection error: {e.reason}"), file=sys.stderr)
+        sys.exit(1)
+    except TimeoutError:
+        print(red("Upload timed out"), file=sys.stderr)
+        sys.exit(1)
+
+def _filename_from_content_disposition(value: Optional[str]) -> Optional[str]:
+    if not value:
+        return None
+    message = Message()
+    message["Content-Disposition"] = value
+    filename = message.get_filename()
+    if not filename:
+        return None
+    filename = filename.replace("\\", "/").rsplit("/", 1)[-1]
+    if filename in ("", ".", ".."):
+        return None
+    return filename
 
 # Commands
 def cmd_me(args):
@@ -395,6 +574,114 @@ def cmd_modules_get(args):
     data = api("GET", f"/workspaces/{WORKSPACE}/projects/{args.project}/modules/{args.module}/")
     format_output(data, args.format)
 
+def cmd_attachments_list(args):
+    _validate_id(args.project, "project ID")
+    _validate_id(args.issue, "issue ID")
+    data = api("GET", f"/workspaces/{WORKSPACE}/projects/{args.project}/work-items/{args.issue}/attachments/")
+    if args.format == "json":
+        print(json.dumps(data, indent=2))
+        return
+    if isinstance(data, dict) and isinstance(data.get("results"), list):
+        items = data["results"]
+    elif isinstance(data, dict) and data.get("id"):
+        items = [data]
+    elif isinstance(data, list):
+        items = data
+    else:
+        items = []
+    _print_attachments(items)
+
+def cmd_attachments_upload(args):
+    _validate_id(args.project, "project ID")
+    _validate_id(args.issue, "issue ID")
+    if not os.path.isfile(args.file):
+        print(red(f"Error: file not found: {args.file}"), file=sys.stderr)
+        sys.exit(1)
+    filename = os.path.basename(args.file)
+    size = os.path.getsize(args.file)
+    if size <= 0:
+        print(red("Error: cannot upload an empty file"), file=sys.stderr)
+        sys.exit(1)
+    content_type = (args.type or mimetypes.guess_type(filename)[0] or "application/octet-stream").strip()
+    if not content_type:
+        content_type = "application/octet-stream"
+
+    endpoint = f"/workspaces/{WORKSPACE}/projects/{args.project}/work-items/{args.issue}/attachments/"
+    credentials = api("POST", endpoint, {"name": filename, "type": content_type, "size": size})
+    if not isinstance(credentials, dict):
+        print(red("Error: unexpected upload credentials response"), file=sys.stderr)
+        sys.exit(1)
+
+    upload_data = credentials.get("upload_data")
+    upload_data = upload_data if isinstance(upload_data, dict) else {}
+    upload_url = upload_data.get("url")
+    upload_fields = upload_data.get("fields")
+    attachment_data = credentials.get("attachment")
+    attachment_data = attachment_data if isinstance(attachment_data, dict) else {}
+    asset_id = credentials.get("asset_id") or attachment_data.get("id")
+    if not upload_url or not isinstance(upload_fields, dict) or not asset_id:
+        print(red("Error: upload credentials response is missing required fields"), file=sys.stderr)
+        sys.exit(1)
+    asset_id = str(asset_id)
+    _validate_id(asset_id, "attachment ID")
+
+    _upload_to_presigned_url(upload_url, upload_fields, args.file, filename, content_type)
+    api("PATCH", f"{endpoint}{asset_id}/", {"is_uploaded": True})
+
+    attachment = dict(attachment_data)
+    attachment["id"] = attachment.get("id") or asset_id
+    attachment["is_uploaded"] = True
+    if args.format == "json":
+        print(json.dumps(attachment, indent=2))
+        return
+    print(green(f"✓ Uploaded attachment {attachment['id']}"))
+    print(f"  Name: {filename}")
+    print(f"  Size: {_format_size(size)}")
+    print(f"  Type: {content_type}")
+
+def cmd_attachments_download(args):
+    _validate_id(args.project, "project ID")
+    _validate_id(args.issue, "issue ID")
+    _validate_id(args.attachment, "attachment ID")
+    endpoint = f"/workspaces/{WORKSPACE}/projects/{args.project}/work-items/{args.issue}/attachments/{args.attachment}/"
+    with _open_download(endpoint) as response:
+        filename = _filename_from_content_disposition(response.headers.get("Content-Disposition")) or args.attachment
+        if args.output == "-":
+            while True:
+                chunk = response.read(65536)
+                if not chunk:
+                    break
+                sys.stdout.buffer.write(chunk)
+            sys.stdout.buffer.flush()
+            return
+
+        if args.output and os.path.isdir(args.output):
+            output = os.path.join(args.output, filename)
+        else:
+            output = args.output or filename
+        output_dir = os.path.dirname(os.path.abspath(output))
+        if not os.path.isdir(output_dir):
+            print(red(f"Error: output directory does not exist: {output_dir}"), file=sys.stderr)
+            sys.exit(1)
+        try:
+            with open(output, "wb") as file_handle:
+                while True:
+                    chunk = response.read(65536)
+                    if not chunk:
+                        break
+                    file_handle.write(chunk)
+        except OSError as exc:
+            print(red(f"Error writing {output}: {exc}"), file=sys.stderr)
+            sys.exit(1)
+    print(green(f"✓ Downloaded attachment to {output}"))
+
+def cmd_attachments_delete(args):
+    _validate_id(args.project, "project ID")
+    _validate_id(args.issue, "issue ID")
+    _validate_id(args.attachment, "attachment ID")
+    api("DELETE", f"/workspaces/{WORKSPACE}/projects/{args.project}/work-items/{args.issue}/attachments/{args.attachment}/")
+    print(green(f"✓ Deleted attachment {args.attachment}"))
+
 def main():
     parser = argparse.ArgumentParser(
         prog="plane-so-cli",
@@ -509,6 +796,34 @@ def main():
     m_get.add_argument("-p", "--project", required=True, help="Project ID")
     m_get.add_argument("module", help="Module ID")
     m_get.set_defaults(func=cmd_modules_get)
+
+    att = subparsers.add_parser("attachments", help="Manage issue attachments")
+    att_sub = att.add_subparsers(dest="subcommand")
+
+    a_list = att_sub.add_parser("list", help="List issue attachments")
+    a_list.add_argument("-p", "--project", required=True, help="Project ID")
+    a_list.add_argument("-i", "--issue", required=True, help="Issue ID")
+    a_list.set_defaults(func=cmd_attachments_list)
+
+    a_upload = att_sub.add_parser("upload", aliases=["add"], help="Upload an issue attachment")
+    a_upload.add_argument("-p", "--project", required=True, help="Project ID")
+    a_upload.add_argument("-i", "--issue", required=True, help="Issue ID")
+    a_upload.add_argument("file", help="Path to file to upload")
+    a_upload.add_argument("--type", help="MIME type override")
+    a_upload.set_defaults(func=cmd_attachments_upload)
+
+    a_download = att_sub.add_parser("download", help="Download an issue attachment")
+    a_download.add_argument("-p", "--project", required=True, help="Project ID")
+    a_download.add_argument("-i", "--issue", required=True, help="Issue ID")
+    a_download.add_argument("attachment", help="Attachment ID")
+    a_download.add_argument("-o", "--output", help="Output file, directory, or - for stdout")
+    a_download.set_defaults(func=cmd_attachments_download)
+
+    a_delete = att_sub.add_parser("delete", help="Delete an issue attachment")
+    a_delete.add_argument("-p", "--project", required=True, help="Project ID")
+    a_delete.add_argument("-i", "--issue", required=True, help="Issue ID")
+    a_delete.add_argument("attachment", help="Attachment ID")
+    a_delete.set_defaults(func=cmd_attachments_delete)
     
     args = parser.parse_args()
     if not args.command:

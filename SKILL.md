@@ -1,6 +1,6 @@
 ---
 name: plane-so-cli
-description: "Manage Plane.so projects and work items using a clean, zero-dependency Python CLI. List projects, create/update/assign issues, add comments, search workspace."
+description: "Manage Plane.so projects, work items, and attachments using a clean, zero-dependency Python CLI. List projects, create/update/assign issues, add comments, upload/list/download/delete attachments, search workspace."
 metadata: {"moltbot":{"requires":{"env":["PLANE_API_KEY","PLANE_WORKSPACE"]},"primaryEnv":"PLANE_API_KEY","emoji":"✈️"}}
 ---
 
@@ -83,6 +83,14 @@ plane-so-cli issues my
 ```bash
 plane-so-cli comments list -p PROJECT_ID -i ISSUE_ID
 plane-so-cli comments add -p PROJECT_ID -i ISSUE_ID "Comment text"
+```
+
+### Attachments
+```bash
+plane-so-cli attachments list -p PROJECT_ID -i ISSUE_ID
+plane-so-cli attachments upload -p PROJECT_ID -i ISSUE_ID ./file.pdf
+plane-so-cli attachments download -p PROJECT_ID -i ISSUE_ID ATTACHMENT_ID -o ./file.pdf
+plane-so-cli attachments delete -p PROJECT_ID -i ISSUE_ID ATTACHMENT_ID
 ```
 
 ### States & Labels

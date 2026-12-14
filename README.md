@@ -1,6 +1,6 @@
 # plane-so-cli
 
-Claude Code skill to manage [Plane.so](https://plane.so) projects and work items from the terminal.
+Claude Code skill to manage [Plane.so](https://plane.so) projects, work items, and attachments from the terminal.
 
 **Zero dependencies** — uses only Python 3.8+ stdlib.
 
@@ -32,6 +32,7 @@ Get your API key from **Plane > Profile Settings > Personal Access Tokens**.
 - List projects, members, states, labels, cycles, and modules
 - Create, update, assign, delete, and search issues (work items)
 - Add and list comments on issues
+- List, upload, download, and delete issue attachments
 - View your assigned issues across all projects
 - Output as human-readable tables or raw JSON
 
@@ -50,6 +51,10 @@ Get your API key from **Plane > Profile Settings > Personal Access Tokens**.
 | `plane-so-cli issues search "query"` | Search across workspace |
 | `plane-so-cli issues my` | Show my assigned issues |
 | `plane-so-cli comments add -p PROJECT_ID -i ISSUE_ID "text"` | Add a comment |
+| `plane-so-cli attachments list -p PROJECT_ID -i ISSUE_ID` | List issue attachments |
+| `plane-so-cli attachments upload -p PROJECT_ID -i ISSUE_ID PATH` | Upload an issue attachment |
+| `plane-so-cli attachments download -p PROJECT_ID -i ISSUE_ID ATTACHMENT_ID [-o PATH]` | Download an issue attachment |
+| `plane-so-cli attachments delete -p PROJECT_ID -i ISSUE_ID ATTACHMENT_ID` | Delete an issue attachment |
 | `plane-so-cli states -p PROJECT_ID` | List workflow states |
 | `plane-so-cli labels -p PROJECT_ID` | List labels |
 | `plane-so-cli cycles list -p PROJECT_ID` | List cycles |
